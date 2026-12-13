@@ -1,0 +1,6 @@
+*.vgm binary
+*.ym binary
+*.mgt binary
+*.dsk binary
+*.pt3 binary
+*.bat text eol=crlf

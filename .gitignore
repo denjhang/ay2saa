@@ -1,0 +1,13 @@
+__pycache__/
+*.exe
+dist/
+*.mgt
+*.dsk
+*.dsk.zip
+*.pt3
+*.vgm
+*.ym
+*.YM
+*.saa
+!example.ym
+!example.vgm
