@@ -54,4 +54,12 @@ assert states[0][24:26]==bytes([134,134])
 assert states[1][24:26]==bytes([134,0]) and states[-1][25]==0
 assert all(not any(s[24:26]) for s in play(seq,'--soft'))
 assert all(not any(s[24:26]) for s in play([frame([16,0,0],shape=10)]))
+# Non-adjacent envelope voices use both groups when B is silent.
+s=play([frame([16,0,16],shape=8)])[0]
+assert s[24:26]==bytes([134,134]) and s[2]==0x3c and s[5]==0xc3
+# With both gates disabled an envelope must still drive the DAC.
+for shape in range(16):
+    seq=[frame([16,0,0],mix=63,shape=shape)]+[frame([16,0,0],mix=63)]*2
+    states=play(seq)
+    assert any(s[2] for s in states) and all(s[20]==s[21]==0 for s in states)
 print('Stereo permutations, noise and envelope checks passed.')

@@ -13,6 +13,7 @@ typedef uint32_t u32;
 #define SAA 8000000u
 #define LIMIT (128u<<20)
 static FILE *out;
+static int reference,ymtype;
 static byte ay[16]; static int last[32];
 static u32 hz,now,looppos,looptime;
 static int step,dirty=1;
@@ -71,29 +72,38 @@ static void sync_chip(void){
     static const int slot[]={2,5,3};
     static const byte shapes[]={0x84,0x84,0x84,0x84,0x8c,0x8c,0x8c,0x8c,
                                 0x86,0x84,0,0,0x8e,0,0x8a,0x8c};
-    /* Give the first independent group to an envelope voice. Never move
-       a sounding oscillator between retriggers just to chase its volume. */
-    if(trigger){
-        int first=0;
-        while(first<3 && !(ay[8+first]&16))first++;
-        if(first<3){
-            for(int k=1;k<3;k++)if(voice[k]==first){
-                voice[k]=voice[0];voice[0]=first;break;
-            }
-        }
-    }
-    int third=voice[2],used=ay[8+third]&31;
-    int ct=used && gate(third,0),cn=used && gate(third,1);
     unsigned ep=word(ay+11);
     double clock=ep?hz/(32.0*ep):0;
     int shape=shapes[ay[13]&15];
+    int can_hw=!force_soft && shape && clock>=30.58 && clock<=7812.5;
+    /* At a retrigger, compare all six assignments. Favour independent
+       envelope clocks, then variable noise, then oscillator continuity. */
+    if(trigger && can_hw){
+        static const int orders[6][3]={{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+        int best=-1000,pick=0;
+        for(int i=0;i<6;i++){
+            const int *r=orders[i];
+            int a=r[0],b=r[1],c=r[2];
+            int e0=!!(ay[8+a]&16),e1=!!(ay[8+b]&16);
+            int busy=(ay[8+c]&31) && (gate(c,0)||e0||!gate(c,1));
+            int score=40*e0+35*(e1&&!busy);
+            if((ay[6]&31)>8 && gate(b,1) && (ay[8+b]&31)
+               && gate(c,0) && (ay[8+c]&31))score-=10;
+            for(int k=0;k<3;k++)if(r[k]!=voice[k])score-=3;
+            if(score>best){best=score;pick=i;}
+        }
+        memcpy(voice,orders[pick],sizeof voice);
+    }
+    int third=voice[2],used=ay[8+third]&31;
+    int ct=used && gate(third,0),cn=used && gate(third,1);
+    int dc=(used&16) && !ct && !cn;
     /* The MAME core applies envelopes to the entire three-channel group.
        Do not restart an envelope part-way through a software segment. */
     for(int g=0;g<2;g++){
         int j=voice[g];
-        if(!force_soft && shape && clock>=30.58 && clock<=7812.5 &&
+        if(can_hw &&
            (ay[8+j]&16) && (trigger || last[24+g]==shape) &&
-           !(g && (ct || (cn && s[24])))){
+           !(g && (ct || dc || (cn && s[24])))){
             pitch(s,1+3*g,clock);
             s[24+g]=shape;
         }
@@ -113,10 +123,13 @@ static void sync_chip(void){
     for(int k=0;k<3;k++){
         int j=voice[k],c=slot[k],v=ay[8+j]&31;
         int tone=gate(j,0),noise_on=gate(j,1);
-        if(!v || !(tone||noise_on))continue;
+        if(!v || !(tone||noise_on||(v&16)))continue;
         int hw=k<2 && s[24+k];
         if((v&16) && !hw)soft=1;
         byte amp=stereo(j,(v&16)?(hw?15:env()):v);
+        /* Both AY gates open permanently: volume itself is the waveform.
+           VB handles this as envelope output or direct amplitude DAC. */
+        if(!tone && !noise_on)s[c]=amp;
         if(tone){
             int p=word(ay+2*j)&4095;
             pitch(s,c,hz/(16.0*(p?p:1)));
@@ -141,6 +154,7 @@ static void sync_chip(void){
 static void regwrite(int r,byte v){
     if(r&128)fail("dual AY is not supported");
     check(r<16);
+    if(reference){fputc(0xa0,out);fputc(r,out);fputc(v,out);}
     if(r==13){phase=0;step=0;trigger=1;}
     ay[r]=v;dirty=1;
 }
@@ -156,7 +170,7 @@ static void wait_samples(u32 count){
     check(count<=44100u*7200-now);
     double tick=44100.0*16*(word(ay+11)?word(ay+11):0.5)/hz;
     while(count){
-        if(dirty)sync_chip();
+        if(!reference && dirty)sync_chip();
         u32 n=count>65535?65535:count;
         if(soft && !(step>=16 && (ay[13]&9)!=8)){
             int next=(int)ceil((1-phase)*tick);
@@ -189,6 +203,7 @@ static void vgm(byte *d,size_t len){
         fprintf(stderr,"Invalid loop offset, using sample %u\n",recover_loop);
         loop=SIZE_MAX;
     }
+    ymtype=i>0x78 && len>0x78 && d[0x78]==0x10;
     hz=le(d+0x74);
     check(i>=0x78 && hz>=100000 && hz<=20000000);
     int writes=0;
@@ -215,7 +230,7 @@ static void vgm(byte *d,size_t len){
 static void ym(byte *d,size_t len){
     size_t i=4;
     u32 frames,rate=50,loop=0,cols=14,inter=1;
-    hz=2000000;
+    ymtype=1;hz=2000000;
     if(!memcmp(d,"YM5!",4)||!memcmp(d,"YM6!",4)){
         check(len>=34 && !memcmp(d+4,"LeOnArD!",8));
         frames=be(d+12);inter=be(d+16)&1;cols=16;
@@ -305,6 +320,7 @@ static byte *unpack(char *src,size_t *len){
     return data;
 }
 int main(int argc,char **argv){
+    if(argc>1 && !strcmp(argv[1],"--ay-reference")){reference=1;argv++;argc--;}
     if(argc>1 && !strcmp(argv[1],"--soft")){force_soft=1;argv++;argc--;}
     if(argc==5 && !strcmp(argv[1],"--stereo")){
         char *layout=argv[2];
@@ -322,7 +338,7 @@ int main(int argc,char **argv){
         }
         argv+=2;argc-=2;
     }
-    if(argc!=3){fprintf(stderr,"Usage: ay2saa [--soft] [--stereo ABC|ACB|sam|mono] input.pt2|pt3|ym|vgm|vgz output.vgm\n");return 2;}
+    if(argc!=3){fprintf(stderr,"Usage: ay2saa [--ay-reference] [--soft] [--stereo ABC|ACB|sam|mono] input.pt2|pt3|ym|vgm|vgz output.vgm\n");return 2;}
     char src[MAX_PATH],dst[MAX_PATH];
     DWORD x=GetFullPathNameA(argv[1],MAX_PATH,src,NULL),y=GetFullPathNameA(argv[2],MAX_PATH,dst,NULL);
     check(x && y && x<MAX_PATH && y<MAX_PATH && _stricmp(src,dst));
@@ -337,7 +353,7 @@ int main(int argc,char **argv){
     if(!out)fail("temporary file unavailable");
     byte header[256]={0};
     fwrite(header,1,256,out);
-    emit(28,2);emit(28,1);
+    if(!reference){emit(28,2);emit(28,1);}
     if(!memcmp(d,"Vgm ",4))vgm(d,len);else ym(d,len);
     free(d);
     check(now>0 && (!looppos||looptime<now));
@@ -348,7 +364,9 @@ int main(int argc,char **argv){
     put32(header+4,size-4);put32(header+8,0x171);
     put32(header+24,now);put32(header+28,looppos);
     if(looppos)put32(header+32,now-looptime);
-    put32(header+0x34,0xcc);put32(header+0xc8,SAA);
+    put32(header+0x34,0xcc);
+    if(reference){put32(header+0x74,hz);header[0x78]=ymtype?16:0;}
+    else put32(header+0xc8,SAA);
     check(!fseek(out,256,SEEK_SET));
     FILE *f=fopen(dst,"wb");
     if(!f)fail("cannot open output");
@@ -358,7 +376,8 @@ int main(int argc,char **argv){
     while((n=fread(buf,1,sizeof buf,out)))check(fwrite(buf,1,n,f)==n);
     check(!ferror(out) && !fclose(f));
     fclose(out);
-    printf("AY %u Hz -> SAA1099 %u Hz, %.3f s, %ld bytes\n",hz,SAA,now/44100.,size);
+    if(reference)printf("AY reference, %.3f s\n",now/44100.);
+    else printf("AY %u Hz -> SAA1099 %u Hz, %.3f s, %ld bytes\n",hz,SAA,now/44100.,size);
     return 0;
 }
 

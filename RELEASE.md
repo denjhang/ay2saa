@@ -1,4 +1,6 @@
-﻿# ay2saa v1.0.0
+﻿# ay2saa v1.1.0-rc1
+
+Local test build. Restores pure envelope bass with libvgm VB, scores six voice assignments at retriggers and adds --ay-reference. See AUDIO.md for optional measurement tools and limitations.
 
 Windows x64 converter for stereo 8 MHz SAA1099 VGM.
 

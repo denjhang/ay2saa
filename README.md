@@ -36,6 +36,10 @@ ABC is the default left, centre, right order. All six permutations work. The sam
 
 The converter allocates tone, noise and envelope clocks dynamically. It falls back to software envelope tracking for resource conflicts and unsupported shapes. Use --soft before --stereo to force this path. Envelope timing, noise mixing and volume quantization are approximate. Tracker timing follows the external recorder. Metadata is omitted.
 
+## Audio regression tools
+
+The development build adds --ay-reference to export the decoded register timeline, a libvgm renderer and a NumPy comparison tool. See [audio tests and measurements](AUDIO.md). The published v1.0.0 binary predates these changes.
+
 ## Build and test
 
 Use Windows with MSYS2 UCRT64 GCC and static zlib available on PATH. Run the following from the repository root with Python 3 installed.
